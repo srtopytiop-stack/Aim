@@ -1,0 +1,405 @@
+package com.example
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.capture.CaptureFrameEvent
+import com.example.capture.FrameAnalysisListener
+import com.example.capture.ScreenCaptureService
+import com.example.data.PreferencesRepository
+import com.example.data.UserSettings
+import com.example.model.FeltProfile
+import com.example.model.TableCalibration
+import com.example.model.Vec2
+import com.example.model.VisionDiagnosticSnapshot
+import com.example.overlay.OverlayController
+import com.example.vision.OpenCvRuntime
+import com.example.vision.PoolVisionPipeline
+import com.example.vision.table.TableHomography
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class PoolTab {
+  CONTROL,
+  CALIBRATION,
+  DIAGNOSTICS,
+}
+
+data class PoolVisionUiState(
+  val settings: UserSettings = UserSettings(),
+  val selectedTab: PoolTab = PoolTab.CONTROL,
+  val isCapturing: Boolean = false,
+  val hasOverlayPermission: Boolean = false,
+  val hasNotificationPermission: Boolean = true,
+  val openCvLoaded: Boolean = false,
+  val simulationAimDeg: Float = -6.5f,
+  val snapshot: VisionDiagnosticSnapshot = VisionDiagnosticSnapshot(),
+  val homography: TableHomography =
+    TableHomography.fromScreenNormCorners(TableCalibration.defaultNormalizedCorners()),
+  val lastAnalyzedSourceLabel: String = "Interactive Physics Preview",
+  val statusMessage: String? = null,
+)
+
+class PoolVisionViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val prefs = PreferencesRepository(application)
+  private val pipeline = PoolVisionPipeline()
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  private val _uiState = MutableStateFlow(PoolVisionUiState())
+  val uiState: StateFlow<PoolVisionUiState> = _uiState.asStateFlow()
+
+  private var captureService: ScreenCaptureService? = null
+  private var isBound = false
+
+  private val overlayController =
+    OverlayController(
+      context = application,
+      onToggleVisibility = { toggleOverlayVisibility() },
+      onAdjustAngle = { delta -> adjustManualAngle(delta) },
+      onStopSession = { stopCaptureAndOverlay() },
+      onExcludedRectsChanged = { rects -> captureService?.setExcludedOverlayRects(rects) },
+    )
+
+  private val frameListener =
+    object : FrameAnalysisListener {
+      override fun onCapturedFrame(event: CaptureFrameEvent) {
+        val currentSettings = _uiState.value.settings
+        val (snap, map) =
+          pipeline.processFrame(
+            bitmap = event.bitmap,
+            settings = currentSettings,
+            captureEvent = event,
+            isLiveCapture = true,
+          )
+        captureService?.updateLastLatency(snap.telemetry.analysisLatencyMs)
+        _uiState.update {
+          it.copy(
+            snapshot = snap,
+            homography = map,
+            lastAnalyzedSourceLabel = "Live MediaProjection",
+          )
+        }
+        mainHandler.post {
+          overlayController.updateOverlay(
+            snapshot = snap,
+            appearance = currentSettings.appearance,
+            homography = map,
+            overlayVisible = currentSettings.overlayVisible,
+          )
+        }
+      }
+    }
+
+  private val serviceConnection =
+    object : ServiceConnection {
+      override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+        val binder = service as? ScreenCaptureService.LocalBinder ?: return
+        val svc = binder.getService()
+        captureService = svc
+        isBound = true
+        svc.setMaxAdaptiveFps(_uiState.value.settings.adaptiveMaxFps)
+        svc.setFrameAnalysisListener(frameListener)
+        viewModelScope.launch {
+          svc.isCapturing.collect { active ->
+            _uiState.update { it.copy(isCapturing = active) }
+            if (!active) {
+              overlayController.detach()
+            }
+          }
+        }
+      }
+
+      override fun onServiceDisconnected(name: ComponentName?) {
+        captureService = null
+        isBound = false
+        _uiState.update { it.copy(isCapturing = false) }
+      }
+    }
+
+  init {
+    val cvReady = OpenCvRuntime.ensureInitialized()
+    _uiState.update { it.copy(openCvLoaded = cvReady) }
+    refreshPermissions()
+    recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg)
+
+    viewModelScope.launch {
+      prefs.settingsFlow.collect { newSettings ->
+        captureService?.setMaxAdaptiveFps(newSettings.adaptiveMaxFps)
+        _uiState.update { it.copy(settings = newSettings) }
+        if (!_uiState.value.isCapturing) {
+          recomputeSimulation(newSettings, _uiState.value.simulationAimDeg)
+        } else {
+          overlayController.updateOverlay(
+            snapshot = _uiState.value.snapshot,
+            appearance = newSettings.appearance,
+            homography = _uiState.value.homography,
+            overlayVisible = newSettings.overlayVisible,
+          )
+        }
+      }
+    }
+  }
+
+  fun refreshPermissions() {
+    val ctx = getApplication<Application>()
+    val overlayOk = Settings.canDrawOverlays(ctx)
+    val notifOk =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+          android.content.pm.PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
+    _uiState.update {
+      it.copy(
+        hasOverlayPermission = overlayOk,
+        hasNotificationPermission = notifOk,
+      )
+    }
+  }
+
+  fun selectTab(tab: PoolTab) {
+    _uiState.update { it.copy(selectedTab = tab) }
+  }
+
+  fun toggleLanguage() {
+    val next = if (_uiState.value.settings.languageCode == "ar") "en" else "ar"
+    viewModelScope.launch { prefs.setLanguage(next) }
+  }
+
+  fun toggleOverlayVisibility() {
+    val next = !_uiState.value.settings.overlayVisible
+    viewModelScope.launch { prefs.setOverlayVisible(next) }
+  }
+
+  fun setCalibrationMode(enabled: Boolean) {
+    viewModelScope.launch { prefs.setCalibrationMode(enabled) }
+  }
+
+  fun setAutoDetectTable(enabled: Boolean) {
+    viewModelScope.launch { prefs.setAutoDetectTable(enabled) }
+  }
+
+  fun setFeltProfile(profile: FeltProfile) {
+    viewModelScope.launch { prefs.setFeltProfile(profile) }
+  }
+
+  fun setLineColor(argb: Long) {
+    viewModelScope.launch { prefs.setLineColor(argb) }
+  }
+
+  fun setSecondaryColor(argb: Long) {
+    viewModelScope.launch { prefs.setSecondaryColor(argb) }
+  }
+
+  fun setOpacity(opacity: Float) {
+    viewModelScope.launch { prefs.setOpacity(opacity) }
+  }
+
+  fun setStrokeWidthDp(widthDp: Float) {
+    viewModelScope.launch { prefs.setStrokeWidthDp(widthDp) }
+  }
+
+  fun setShowGhostBall(show: Boolean) {
+    viewModelScope.launch { prefs.setShowGhostBall(show) }
+  }
+
+  fun setShowIdealComparison(show: Boolean) {
+    viewModelScope.launch { prefs.setShowIdealComparison(show) }
+  }
+
+  fun setShowBallDiagnostics(show: Boolean) {
+    viewModelScope.launch { prefs.setShowBallDiagnostics(show) }
+  }
+
+  fun setManualAngleOffset(offsetDeg: Float) {
+    viewModelScope.launch { prefs.setManualAngleOffset(offsetDeg) }
+  }
+
+  fun adjustManualAngle(deltaDeg: Float) {
+    val next = (_uiState.value.settings.manualAngleOffsetDeg + deltaDeg).coerceIn(-45f, 45f)
+    setManualAngleOffset(next)
+  }
+
+  fun updatePhysicsCalibration(
+    ballRestitution: Float = _uiState.value.settings.physics.ballRestitution,
+    cushionRestitution: Float = _uiState.value.settings.physics.cushionRestitution,
+    clothFriction: Float = _uiState.value.settings.physics.clothFriction,
+    english: Float = _uiState.value.settings.physics.spin.english,
+    followDraw: Float = _uiState.value.settings.physics.spin.followDraw,
+  ) {
+    viewModelScope.launch {
+      prefs.setPhysicsCalibration(
+        ballRestitution = ballRestitution,
+        cushionRestitution = cushionRestitution,
+        clothFriction = clothFriction,
+        english = english,
+        followDraw = followDraw,
+      )
+    }
+  }
+
+  fun setAdaptiveMaxFps(fps: Int) {
+    viewModelScope.launch { prefs.setAdaptiveMaxFps(fps) }
+  }
+
+  fun updateCorner(index: Int, newNormPos: Vec2) {
+    val current = _uiState.value.settings.calibration.cornersNormScreen.toMutableList()
+    if (index !in current.indices) return
+    current[index] = Vec2(newNormPos.x.coerceIn(0.02f, 0.98f), newNormPos.y.coerceIn(0.02f, 0.98f))
+    viewModelScope.launch { prefs.setCalibrationCorners(current) }
+  }
+
+  fun resetCorners() {
+    viewModelScope.launch {
+      prefs.setCalibrationCorners(TableCalibration.defaultNormalizedCorners())
+    }
+  }
+
+  fun setSimulationAimDeg(deg: Float) {
+    _uiState.update { it.copy(simulationAimDeg = deg) }
+    if (!_uiState.value.isCapturing) {
+      recomputeSimulation(_uiState.value.settings, deg)
+    }
+  }
+
+  fun startCaptureAndOverlay(resultCode: Int, resultData: Intent) {
+    val ctx = getApplication<Application>()
+    val startIntent =
+      Intent(ctx, ScreenCaptureService::class.java).apply {
+        action = ScreenCaptureService.ACTION_START
+        putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+        putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, resultData)
+      }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      ctx.startForegroundService(startIntent)
+    } else {
+      ctx.startService(startIntent)
+    }
+    ctx.bindService(Intent(ctx, ScreenCaptureService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
+
+    if (overlayController.canDrawOverlays()) {
+      overlayController.attach()
+      overlayController.updateOverlay(
+        snapshot = _uiState.value.snapshot,
+        appearance = _uiState.value.settings.appearance,
+        homography = _uiState.value.homography,
+        overlayVisible = _uiState.value.settings.overlayVisible,
+      )
+    }
+    _uiState.update { it.copy(isCapturing = true) }
+  }
+
+  fun stopCaptureAndOverlay() {
+    val ctx = getApplication<Application>()
+    overlayController.detach()
+    captureService?.setFrameAnalysisListener(null)
+    if (isBound) {
+      runCatching { ctx.unbindService(serviceConnection) }
+      isBound = false
+    }
+    ctx.startService(
+      Intent(ctx, ScreenCaptureService::class.java).apply {
+        action = ScreenCaptureService.ACTION_STOP
+      }
+    )
+    pipeline.resetTracking()
+    _uiState.update { it.copy(isCapturing = false) }
+    recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg)
+  }
+
+  fun analyzeBuiltInSampleScreenshot() {
+    viewModelScope.launch(Dispatchers.Default) {
+      val ctx = getApplication<Application>()
+      val bitmap =
+        BitmapFactory.decodeResource(ctx.resources, R.drawable.img_pool_hero_banner_1796650571603)
+          ?: return@launch
+      val (snap, map) =
+        pipeline.processFrame(
+          bitmap = bitmap,
+          settings = _uiState.value.settings,
+          captureEvent = null,
+          isLiveCapture = false,
+        )
+      bitmap.recycle()
+      _uiState.update {
+        it.copy(
+          snapshot = snap,
+          homography = map,
+          lastAnalyzedSourceLabel = "Built-in Sample Table",
+        )
+      }
+    }
+  }
+
+  fun analyzeUriScreenshot(uri: Uri) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val ctx = getApplication<Application>()
+      val decoded: Bitmap? =
+        ctx.contentResolver.openInputStream(uri)?.use { stream ->
+          val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+          BitmapFactory.decodeStream(stream, null, opts)
+        }
+      if (decoded != null) {
+        val (snap, map) =
+          pipeline.processFrame(
+            bitmap = decoded,
+            settings = _uiState.value.settings,
+            captureEvent = null,
+            isLiveCapture = false,
+          )
+        decoded.recycle()
+        _uiState.update {
+          it.copy(
+            snapshot = snap,
+            homography = map,
+            lastAnalyzedSourceLabel = uri.lastPathSegment ?: "Picked Screenshot",
+          )
+        }
+      }
+    }
+  }
+
+  private fun recomputeSimulation(settings: UserSettings, aimDeg: Float) {
+    val (snap, map) =
+      pipeline.computeSimulatedSnapshot(
+        balls = PoolVisionPipeline.sampleScenarioBalls(),
+        cueAimDeg = aimDeg,
+        settings = settings,
+      )
+    _uiState.update {
+      it.copy(
+        snapshot = snap,
+        homography = map,
+        lastAnalyzedSourceLabel = "Interactive Physics Preview",
+      )
+    }
+  }
+
+  override fun onCleared() {
+    overlayController.detach()
+    if (isBound) {
+      runCatching { getApplication<Application>().unbindService(serviceConnection) }
+      isBound = false
+    }
+    pipeline.release()
+    super.onCleared()
+  }
+}

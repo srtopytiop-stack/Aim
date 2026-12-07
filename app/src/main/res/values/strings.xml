@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Pool Vision</string>
+    <string name="capture_notification_channel">Screen Capture Analysis</string>
+    <string name="capture_notification_text">Pool Vision real-time trajectory overlay is active</string>
+    <string name="action_stop">Stop</string>
+</resources>

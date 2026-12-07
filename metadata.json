@@ -1,0 +1,6 @@
+{
+  "name": "Pool Vision",
+  "description": "Real-time computer vision billiards trajectory analysis and calibrated physics overlay for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
