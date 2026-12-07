@@ -286,8 +286,12 @@ class PoolVisionPipeline(
         autoDetectTable = true,
         calibration = TableCalibration(feltProfile = FeltProfile.EMERALD_GREEN),
       )
-    val (snap, map) = processFrame(bitmap, benchmarkSettings, isLiveCapture = false)
-    bitmap.recycle()
+    val (snap, map) =
+      try {
+        processFrame(bitmap, benchmarkSettings, isLiveCapture = false)
+      } finally {
+        bitmap.recycle()
+      }
 
     val report =
       BenchmarkReport(

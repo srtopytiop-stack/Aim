@@ -100,8 +100,12 @@ class ExampleRobolectricTest {
         calibration = TableCalibration(feltProfile = FeltProfile.EMERALD_GREEN),
       )
 
-    val (snapshot, homography) = pipeline.processFrame(bitmap, settings, isLiveCapture = false)
-    bitmap.recycle()
+    val (snapshot, homography) =
+      try {
+        pipeline.processFrame(bitmap, settings, isLiveCapture = false)
+      } finally {
+        bitmap.recycle()
+      }
 
     assertTrue("Table felt should be detected", snapshot.tableDetected)
     assertTrue("Table confidence should be > 0.5", snapshot.tableConfidence > 0.5f)
@@ -117,8 +121,11 @@ class ExampleRobolectricTest {
     overlayView.layout(0, 0, width, height)
     overlayView.updateState(snapshot, settings.appearance, homography, overlayVisible = true)
     val outBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    overlayView.draw(Canvas(outBitmap))
-    outBitmap.recycle()
+    try {
+      overlayView.draw(Canvas(outBitmap))
+    } finally {
+      outBitmap.recycle()
+    }
   }
 
   @Test

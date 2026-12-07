@@ -98,7 +98,8 @@ class ScreenCaptureService : Service() {
   private val projectionCallback =
     object : MediaProjection.Callback() {
       override fun onStop() {
-        stopCaptureSession()
+        stopCaptureSession(removeForeground = true)
+        stopSelf()
       }
     }
 
@@ -113,8 +114,7 @@ class ScreenCaptureService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_STOP -> {
-        stopCaptureSession()
-        stopSelf()
+        stopCaptureFromClient()
         return START_NOT_STICKY
       }
       ACTION_START -> {
@@ -147,9 +147,14 @@ class ScreenCaptureService : Service() {
   }
 
   override fun onDestroy() {
-    stopCaptureSession()
+    stopCaptureSession(removeForeground = true)
     bufferPool.release()
     super.onDestroy()
+  }
+
+  fun stopCaptureFromClient() {
+    stopCaptureSession(removeForeground = true)
+    stopSelf()
   }
 
   fun setFrameAnalysisListener(listener: FrameAnalysisListener?) {
@@ -182,12 +187,17 @@ class ScreenCaptureService : Service() {
   }
 
   private fun startMediaProjection(resultCode: Int, data: Intent) {
-    stopCaptureSession()
+    stopCaptureSession(removeForeground = false)
     refreshDisplayMetrics()
 
     val projectionManager =
       getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-    val projection = projectionManager.getMediaProjection(resultCode, data) ?: return
+    val projection = projectionManager.getMediaProjection(resultCode, data)
+    if (projection == null) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      stopSelf()
+      return
+    }
 
     val thread = HandlerThread("PoolVisionCapture").apply { start() }
     captureThread = thread
@@ -239,72 +249,79 @@ class ScreenCaptureService : Service() {
       null
     } ?: return
 
-    val nowMs = SystemClock.elapsedRealtime()
-    frameCount++
-    val windowElapsed = nowMs - fpsWindowStartMs
-    if (windowElapsed >= 1000L) {
-      currentCaptureFps = (frameCount * 1000f) / windowElapsed
-      currentProcessingFps = (processedCount * 1000f) / windowElapsed
-      frameCount = 0
-      processedCount = 0
-      fpsWindowStartMs = nowMs
-    }
-
-    if (isProcessingFrame.get()) {
-      droppedFrames++
-      image.close()
-      return
-    }
-
     try {
-      isProcessingFrame.set(true)
-      val excludedScaled =
-        excludedOverlayRectsScreen.map { rect ->
-          val sx = analysisWidth.toFloat() / screenWidth.coerceAtLeast(1)
-          val sy = analysisHeight.toFloat() / screenHeight.coerceAtLeast(1)
-          Rect(
-            (rect.left * sx).toInt(),
-            (rect.top * sy).toInt(),
-            (rect.right * sx).toInt(),
-            (rect.bottom * sy).toInt(),
-          )
-        }
-      val bitmap = bufferPool.copyImageToPooledBitmap(image, excludedScaled)
-      if (bitmap != null) {
-        val motionScore = bufferPool.computeMotionScore(bitmap)
-        if (scheduler.shouldProcessFrame(nowMs, motionScore, lastAnalysisLatencyMs)) {
-          processedCount++
-          val runtime = Runtime.getRuntime()
-          val jvmUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024f * 1024f)
-          val nativeUsedMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
-          val cpuMs = (Debug.threadCpuTimeNanos().coerceAtLeast(0L)) / 1_000_000L
+      val nowMs = SystemClock.elapsedRealtime()
+      frameCount++
+      val windowElapsed = nowMs - fpsWindowStartMs
+      if (windowElapsed >= 1000L) {
+        currentCaptureFps = (frameCount * 1000f) / windowElapsed
+        currentProcessingFps = (processedCount * 1000f) / windowElapsed
+        frameCount = 0
+        processedCount = 0
+        fpsWindowStartMs = nowMs
+      }
 
-          frameListener?.onCapturedFrame(
-            CaptureFrameEvent(
-              bitmap = bitmap,
-              screenWidth = screenWidth,
-              screenHeight = screenHeight,
-              analysisWidth = analysisWidth,
-              analysisHeight = analysisHeight,
-              captureFps = currentCaptureFps,
-              processingFps = currentProcessingFps,
-              adaptiveIntervalMs = scheduler.currentIntervalMs(),
-              droppedFrames = droppedFrames,
-              memoryUsedMb = jvmUsedMb + nativeUsedMb,
-              cpuTimeMs = cpuMs,
-              timestampMs = nowMs,
+      if (!isProcessingFrame.compareAndSet(false, true)) {
+        droppedFrames++
+        return
+      }
+
+      try {
+        val excludedScaled =
+          excludedOverlayRectsScreen.map { rect ->
+            val sx = analysisWidth.toFloat() / screenWidth.coerceAtLeast(1)
+            val sy = analysisHeight.toFloat() / screenHeight.coerceAtLeast(1)
+            Rect(
+              (rect.left * sx).toInt(),
+              (rect.top * sy).toInt(),
+              (rect.right * sx).toInt(),
+              (rect.bottom * sy).toInt(),
             )
-          )
+          }
+        val bitmap =
+          try {
+            bufferPool.copyImageToPooledBitmap(image, excludedScaled)
+          } catch (_: IllegalStateException) {
+            null
+          }
+        if (bitmap != null) {
+          val motionScore = bufferPool.computeMotionScore(bitmap)
+          if (scheduler.shouldProcessFrame(nowMs, motionScore, lastAnalysisLatencyMs)) {
+            processedCount++
+            val runtime = Runtime.getRuntime()
+            val jvmUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024f * 1024f)
+            val nativeUsedMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
+            val cpuMs = (Debug.threadCpuTimeNanos().coerceAtLeast(0L)) / 1_000_000L
+
+            frameListener?.onCapturedFrame(
+              CaptureFrameEvent(
+                bitmap = bitmap,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                analysisWidth = analysisWidth,
+                analysisHeight = analysisHeight,
+                captureFps = currentCaptureFps,
+                processingFps = currentProcessingFps,
+                adaptiveIntervalMs = scheduler.currentIntervalMs(),
+                droppedFrames = droppedFrames,
+                memoryUsedMb = jvmUsedMb + nativeUsedMb,
+                cpuTimeMs = cpuMs,
+                timestampMs = nowMs,
+              )
+            )
+          }
         }
+      } finally {
+        isProcessingFrame.set(false)
       }
     } finally {
       image.close()
-      isProcessingFrame.set(false)
     }
   }
 
-  private fun stopCaptureSession() {
+  private fun stopCaptureSession(removeForeground: Boolean) {
     _isCapturing.value = false
+    captureHandler?.removeCallbacksAndMessages(null)
     virtualDisplay?.release()
     virtualDisplay = null
     imageReader?.close()
@@ -315,6 +332,9 @@ class ScreenCaptureService : Service() {
     captureThread?.quitSafely()
     captureThread = null
     captureHandler = null
+    if (removeForeground) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+    }
   }
 
   private fun refreshDisplayMetrics() {

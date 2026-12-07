@@ -31,6 +31,7 @@ import com.example.vision.PoolVisionPipeline
 import com.example.vision.ScenarioPreset
 import com.example.vision.table.TableHomography
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,7 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
 
   private var captureService: ScreenCaptureService? = null
   private var isBound = false
+  private var serviceStateJob: Job? = null
 
   private val overlayController =
     OverlayController(
@@ -120,17 +122,21 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
         isBound = true
         svc.setMaxAdaptiveFps(_uiState.value.settings.adaptiveMaxFps)
         svc.setFrameAnalysisListener(frameListener)
-        viewModelScope.launch {
-          svc.isCapturing.collect { active ->
-            _uiState.update { it.copy(isCapturing = active) }
-            if (!active) {
-              overlayController.detach()
+        serviceStateJob?.cancel()
+        serviceStateJob =
+          viewModelScope.launch {
+            svc.isCapturing.collect { active ->
+              _uiState.update { it.copy(isCapturing = active) }
+              if (!active) {
+                overlayController.detach()
+              }
             }
           }
-        }
       }
 
       override fun onServiceDisconnected(name: ComponentName?) {
+        serviceStateJob?.cancel()
+        serviceStateJob = null
         captureService = null
         isBound = false
         _uiState.update { it.copy(isCapturing = false) }
@@ -341,16 +347,26 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
   fun stopCaptureAndOverlay() {
     val ctx = getApplication<Application>()
     overlayController.detach()
-    captureService?.setFrameAnalysisListener(null)
+    serviceStateJob?.cancel()
+    serviceStateJob = null
+    val boundService = captureService
+    boundService?.setFrameAnalysisListener(null)
+    if (boundService != null) {
+      boundService.stopCaptureFromClient()
+    } else {
+      runCatching {
+        ctx.startService(
+          Intent(ctx, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_STOP
+          }
+        )
+      }
+    }
     if (isBound) {
       runCatching { ctx.unbindService(serviceConnection) }
       isBound = false
     }
-    ctx.startService(
-      Intent(ctx, ScreenCaptureService::class.java).apply {
-        action = ScreenCaptureService.ACTION_STOP
-      }
-    )
+    captureService = null
     pipeline.resetTracking()
     _uiState.update { it.copy(isCapturing = false) }
     recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg, _uiState.value.selectedScenario)
@@ -362,20 +378,23 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
       val bitmap =
         BitmapFactory.decodeResource(ctx.resources, R.drawable.img_pool_hero_banner_1796650571603)
           ?: return@launch
-      val (snap, map) =
-        pipeline.processFrame(
-          bitmap = bitmap,
-          settings = _uiState.value.settings,
-          captureEvent = null,
-          isLiveCapture = false,
-        )
-      bitmap.recycle()
-      _uiState.update {
-        it.copy(
-          snapshot = snap,
-          homography = map,
-          lastAnalyzedSourceLabel = "Built-in Sample Table",
-        )
+      try {
+        val (snap, map) =
+          pipeline.processFrame(
+            bitmap = bitmap,
+            settings = _uiState.value.settings,
+            captureEvent = null,
+            isLiveCapture = false,
+          )
+        _uiState.update {
+          it.copy(
+            snapshot = snap,
+            homography = map,
+            lastAnalyzedSourceLabel = "Built-in Sample Table",
+          )
+        }
+      } finally {
+        bitmap.recycle()
       }
     }
   }
@@ -403,20 +422,23 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
           BitmapFactory.decodeStream(stream, null, opts)
         }
       if (decoded != null) {
-        val (snap, map) =
-          pipeline.processFrame(
-            bitmap = decoded,
-            settings = _uiState.value.settings,
-            captureEvent = null,
-            isLiveCapture = false,
-          )
-        decoded.recycle()
-        _uiState.update {
-          it.copy(
-            snapshot = snap,
-            homography = map,
-            lastAnalyzedSourceLabel = uri.lastPathSegment ?: "Picked Screenshot",
-          )
+        try {
+          val (snap, map) =
+            pipeline.processFrame(
+              bitmap = decoded,
+              settings = _uiState.value.settings,
+              captureEvent = null,
+              isLiveCapture = false,
+            )
+          _uiState.update {
+            it.copy(
+              snapshot = snap,
+              homography = map,
+              lastAnalyzedSourceLabel = uri.lastPathSegment ?: "Picked Screenshot",
+            )
+          }
+        } finally {
+          decoded.recycle()
         }
       }
     }
@@ -443,6 +465,8 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   override fun onCleared() {
+    serviceStateJob?.cancel()
+    serviceStateJob = null
     overlayController.detach()
     if (isBound) {
       runCatching { getApplication<Application>().unbindService(serviceConnection) }

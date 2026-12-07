@@ -172,10 +172,13 @@ class BallDetectionModule {
         Point(0.0, WARP_H.toDouble()),
       )
     val transform = Imgproc.getPerspectiveTransform(srcQuad, dstQuad)
-    Imgproc.warpPerspective(srcMat, warped, transform, Size(WARP_W.toDouble(), WARP_H.toDouble()))
-    srcQuad.release()
-    dstQuad.release()
-    transform.release()
+    try {
+      Imgproc.warpPerspective(srcMat, warped, transform, Size(WARP_W.toDouble(), WARP_H.toDouble()))
+    } finally {
+      srcQuad.release()
+      dstQuad.release()
+      transform.release()
+    }
 
     val wBitmap = ensureWarpBitmap()
     Utils.matToBitmap(warped, wBitmap)

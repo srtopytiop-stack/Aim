@@ -220,43 +220,52 @@ class TableDetectionModule {
 
     val contours = ArrayList<MatOfPoint>()
     val hierarchy = Mat()
-    Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-    hierarchy.release()
+    try {
+      Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+    } finally {
+      hierarchy.release()
+    }
 
     val frameArea = (w * h).toDouble().coerceAtLeast(1.0)
     var bestArea = 0.0
     var bestQuad: List<Vec2>? = null
 
-    for (contour in contours) {
-      val area = Imgproc.contourArea(contour)
-      if (area < frameArea * 0.14 || area <= bestArea) {
-        contour.release()
-        continue
-      }
-      val pts2f = MatOfPoint2f(*contour.toArray())
-      val approx = MatOfPoint2f()
-      val peri = Imgproc.arcLength(pts2f, true)
-      Imgproc.approxPolyDP(pts2f, approx, 0.025 * peri, true)
-
-      val approxPts = approx.toArray()
-      val candidateCorners =
-        if (approxPts.size == 4) {
-          approxPts.map { Vec2((it.x / w).toFloat(), (it.y / h).toFloat()) }
-        } else {
-          val rect = Imgproc.minAreaRect(pts2f)
-          val box = arrayOfNulls<Point>(4)
-          rect.points(box)
-          box.filterNotNull().map { Vec2((it.x / w).toFloat(), (it.y / h).toFloat()) }
+    try {
+      for (contour in contours) {
+        val area = Imgproc.contourArea(contour)
+        if (area < frameArea * 0.14 || area <= bestArea) {
+          continue
         }
+        val pts2f = MatOfPoint2f(*contour.toArray())
+        val approx = MatOfPoint2f()
+        try {
+          val peri = Imgproc.arcLength(pts2f, true)
+          Imgproc.approxPolyDP(pts2f, approx, 0.025 * peri, true)
 
-      if (candidateCorners.size == 4) {
-        bestArea = area
-        bestQuad = orderCorners(candidateCorners)
+          val approxPts = approx.toArray()
+          val candidateCorners =
+            if (approxPts.size == 4) {
+              approxPts.map { Vec2((it.x / w).toFloat(), (it.y / h).toFloat()) }
+            } else {
+              val rect = Imgproc.minAreaRect(pts2f)
+              val box = arrayOfNulls<Point>(4)
+              rect.points(box)
+              box.filterNotNull().map { Vec2((it.x / w).toFloat(), (it.y / h).toFloat()) }
+            }
+
+          if (candidateCorners.size == 4) {
+            bestArea = area
+            bestQuad = orderCorners(candidateCorners)
+          }
+        } finally {
+          pts2f.release()
+          approx.release()
+        }
       }
-
-      pts2f.release()
-      approx.release()
-      contour.release()
+    } finally {
+      for (contour in contours) {
+        contour.release()
+      }
     }
 
     return if (bestQuad != null) {
