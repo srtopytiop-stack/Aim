@@ -20,12 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +54,7 @@ fun DiagnosticsScreen(
   strings: AppStrings,
   onRunSampleScreenshotTest: () -> Unit,
   onPickScreenshot: () -> Unit,
+  onRunSyntheticBenchmark: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val snap = state.snapshot
@@ -119,7 +122,7 @@ fun DiagnosticsScreen(
               )
               val pocketText =
                 snap.trajectoryPlan?.pocketPrediction?.let {
-                  "${it.pocketNameKey.uppercase()} (${(it.confidence * 100).toInt()}%)"
+                  "${strings.pocketShortName(it.pocketNameKey)} (${(it.confidence * 100).toInt()}%)"
                 } ?: strings.noPocketLock
               Text(
                 pocketText,
@@ -134,7 +137,7 @@ fun DiagnosticsScreen(
       }
     }
 
-    // 2. Performance Telemetry
+    // 2. Performance Telemetry (7 metrics)
     item {
       Card(
         modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -186,6 +189,11 @@ fun DiagnosticsScreen(
             MetricTile(
               label = strings.memoryLabel,
               value = String.format(Locale.US, "%.1f MB", telemetry.memoryUsedMb),
+              modifier = Modifier.weight(1f),
+            )
+            MetricTile(
+              label = strings.cpuTimeLabel,
+              value = "${telemetry.cpuTimeMs} ms",
               modifier = Modifier.weight(1f),
             )
             MetricTile(
@@ -248,6 +256,52 @@ fun DiagnosticsScreen(
               Icon(Icons.Default.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
               Text(strings.pickScreenshot)
+            }
+          }
+
+          FilledTonalButton(
+            onClick = onRunSyntheticBenchmark,
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .testTag("run_benchmark_button"),
+          ) {
+            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(strings.runBenchmark)
+          }
+
+          state.benchmarkReport?.let { rep ->
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surface,
+              modifier = Modifier.fillMaxWidth().testTag("benchmark_report_card"),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Text(
+                  text = strings.benchmarkTitle,
+                  style = MaterialTheme.typography.titleMedium,
+                  color = MaterialTheme.colorScheme.tertiary,
+                )
+                Text(
+                  text =
+                    String.format(
+                      Locale.US,
+                      "Table=%s (%.0f%%)  •  Balls=%d/%d  •  Cue=%s  •  %.1f ms",
+                      if (rep.tableDetected) "OK" else "MISS",
+                      rep.tableConfidence * 100f,
+                      rep.detectedBalls,
+                      rep.expectedBalls,
+                      if (rep.cueDetected) "YES" else "NO",
+                      rep.latencyMs,
+                    ),
+                  style = MaterialTheme.typography.labelMedium,
+                )
+              }
             }
           }
         }
@@ -339,8 +393,9 @@ private fun MetricTile(
       )
       Text(
         text = value,
-        style = MaterialTheme.typography.titleMedium,
+        style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
       )
     }
   }

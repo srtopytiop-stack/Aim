@@ -140,6 +140,7 @@ data class TrajectoryPlan(
   val impactPoint: Vec2?,
   val targetBall: DetectedBall?,
   val pocketPrediction: PocketPrediction?,
+  val cutAngleDeg: Float? = null,
 )
 
 data class TableCalibration(

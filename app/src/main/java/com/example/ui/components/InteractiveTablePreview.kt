@@ -19,8 +19,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -30,9 +32,11 @@ import com.example.model.SegmentKind
 import com.example.model.Vec2
 import com.example.model.VisionDiagnosticSnapshot
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * Interactive 2:1 normalized billiards table Canvas used both on the Control Hub (drag to test
+ * Interactive 2:1 normalized billiards table Canvas used on the Control Hub (drag to test
  * aiming angles & trajectory physics) and Calibration screen (drag TL/TR/BR/BL handles).
  */
 @Composable
@@ -111,7 +115,7 @@ fun InteractiveTablePreview(
     ) {
       val w = size.width
       val h = size.height
-      val railPad = w * 0.032f
+      val railPad = w * 0.036f
       val playLeft = railPad
       val playTop = railPad
       val playW = w - railPad * 2f
@@ -127,11 +131,26 @@ fun InteractiveTablePreview(
         cornerRadius = CornerRadius(14.dp.toPx()),
       )
 
+      // Tournament rail sight diamonds
+      val diamondColor = Color(0xFF8AA89C).copy(alpha = 0.55f)
+      val diamondR = 2.dp.toPx()
+      for (i in 1..7) {
+        if (i == 4) continue
+        val x = playLeft + (playW * i / 8f)
+        drawCircle(diamondColor, diamondR, Offset(x, railPad * 0.5f))
+        drawCircle(diamondColor, diamondR, Offset(x, h - railPad * 0.5f))
+      }
+      for (j in 1..3) {
+        val y = playTop + (playH * j / 4f)
+        drawCircle(diamondColor, diamondR, Offset(railPad * 0.5f, y))
+        drawCircle(diamondColor, diamondR, Offset(w - railPad * 0.5f, y))
+      }
+
       // Tournament felt gradient
       drawRoundRect(
         brush =
           Brush.radialGradient(
-            colors = listOf(Color(0xFF104834), Color(0xFF0A2E21)),
+            colors = listOf(Color(0xFF104A35), Color(0xFF0A2E21)),
             center = Offset(w * 0.5f, h * 0.5f),
             radius = w * 0.65f,
           ),
@@ -140,7 +159,7 @@ fun InteractiveTablePreview(
         cornerRadius = CornerRadius(6.dp.toPx()),
       )
 
-      // Subtle center baulk & foot spot markings
+      // Baulk line & foot spot
       drawLine(
         color = Color.White.copy(alpha = 0.09f),
         start = normToPx(Vec2(0.25f, 0f)),
@@ -148,7 +167,7 @@ fun InteractiveTablePreview(
         strokeWidth = 1.dp.toPx(),
       )
       drawCircle(
-        color = Color.White.copy(alpha = 0.14f),
+        color = Color.White.copy(alpha = 0.16f),
         radius = 3.dp.toPx(),
         center = normToPx(Vec2(0.75f, 0.5f)),
       )
@@ -188,23 +207,37 @@ fun InteractiveTablePreview(
           }
         }
 
+        var lastCuePost: Pair<Offset, Offset>? = null
+        var lastObj: Pair<Offset, Offset>? = null
+
         for (seg in plan.segments) {
+          val p0 = normToPx(seg.start)
+          val p1 = normToPx(seg.end)
           val segColor =
             when (seg.kind) {
-              SegmentKind.CUE_PRE_IMPACT,
-              SegmentKind.CUE_POST_IMPACT -> primaryColor
+              SegmentKind.CUE_PRE_IMPACT -> primaryColor
+              SegmentKind.CUE_POST_IMPACT -> {
+                lastCuePost = p0 to p1
+                primaryColor
+              }
               SegmentKind.OBJECT_PRIMARY,
-              SegmentKind.OBJECT_REBOUND -> secondaryColor
+              SegmentKind.OBJECT_REBOUND -> {
+                lastObj = p0 to p1
+                secondaryColor
+              }
               SegmentKind.IDEAL_COMPARISON -> Color.White.copy(alpha = 0.35f)
             }
           drawLine(
             color = segColor,
-            start = normToPx(seg.start),
-            end = normToPx(seg.end),
+            start = p0,
+            end = p1,
             strokeWidth = strokePx,
             cap = StrokeCap.Round,
           )
         }
+
+        lastCuePost?.let { (a, b) -> drawArrow(a, b, primaryColor, strokePx * 2.2f) }
+        lastObj?.let { (a, b) -> drawArrow(a, b, secondaryColor, strokePx * 2.2f) }
 
         if (appearance.showGhostBall && plan.ghostBallCenter != null) {
           val gc = normToPx(plan.ghostBallCenter)
@@ -216,13 +249,16 @@ fun InteractiveTablePreview(
             center = gc,
             style = Stroke(width = (strokePx * 0.65f).coerceAtLeast(1.5f)),
           )
+          plan.impactPoint?.let { imp ->
+            drawCircle(color = primaryColor, radius = 3.dp.toPx(), center = normToPx(imp))
+          }
         }
 
         plan.pocketPrediction?.let { pot ->
           val pc = normToPx(pot.entryPoint)
           drawCircle(
             color = pocketColor,
-            radius = pocketRadius * 1.45f,
+            radius = pocketRadius * 1.48f,
             center = pc,
             style = Stroke(width = 2.5.dp.toPx()),
           )
@@ -286,4 +322,22 @@ fun InteractiveTablePreview(
       }
     }
   }
+}
+
+private fun DrawScope.drawArrow(start: Offset, end: Offset, color: Color, headSize: Float) {
+  val dx = end.x - start.x
+  val dy = end.y - start.y
+  val dist = kotlin.math.hypot(dx, dy)
+  if (dist < headSize * 1.4f) return
+  val angle = atan2(dy, dx)
+  val a1 = angle + Math.toRadians(150.0).toFloat()
+  val a2 = angle - Math.toRadians(150.0).toFloat()
+  val path =
+    Path().apply {
+      moveTo(end.x, end.y)
+      lineTo(end.x + cos(a1) * headSize, end.y + sin(a1) * headSize)
+      lineTo(end.x + cos(a2) * headSize, end.y + sin(a2) * headSize)
+      close()
+    }
+  drawPath(path, color = color)
 }

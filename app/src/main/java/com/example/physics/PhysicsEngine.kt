@@ -11,6 +11,7 @@ import com.example.model.TrajectorySegment
 import com.example.model.Vec2
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -288,6 +289,7 @@ class TrajectoryEngine(
     var impactPoint: Vec2? = null
     var targetBall: DetectedBall? = null
     var pocketPrediction: PocketPrediction? = null
+    var cutAngleDeg: Float? = null
 
     for (bounce in 0..params.maxCueBounces) {
       if (currentSpeed < 0.08f) break
@@ -320,6 +322,8 @@ class TrajectoryEngine(
         ghostCenter = ballHit.ghostCenterNorm
         impactPoint = ballHit.impactPointNorm
         targetBall = ballHit.targetBall
+        val cosCut = currentDir.dot(ballHit.normalIso).coerceIn(-1f, 1f)
+        cutAngleDeg = Math.toDegrees(acos(cosCut).toDouble()).toFloat()
 
         val speedAtImpact =
           if (applyEmpiricalEffects) {
@@ -357,7 +361,7 @@ class TrajectoryEngine(
         }
 
         // Trace object ball primary + rebound path & check pocket entry
-        if (objVel.length() > 0.05f && !isIdealPass || (isIdealPass && objVel.length() > 0.05f)) {
+        if (objVel.length() > 0.05f) {
           val (objSegs, pot) =
             traceObjectBall(
               startNorm = ballHit.targetBall.centerNorm,
@@ -411,6 +415,7 @@ class TrajectoryEngine(
       impactPoint = impactPoint,
       targetBall = targetBall,
       pocketPrediction = pocketPrediction,
+      cutAngleDeg = cutAngleDeg,
     )
   }
 

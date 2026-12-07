@@ -29,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -262,7 +263,7 @@ fun CalibrationStyleScreen(
       }
     }
 
-    // 3. Physics Engine Coefficients & Adaptive FPS
+    // 3. Physics Engine Coefficients & Cloth Presets
     item {
       Card(
         modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -279,6 +280,33 @@ fun CalibrationStyleScreen(
           ) {
             Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
             Text(strings.physicsCalibrationTitle, style = MaterialTheme.typography.titleMedium)
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { onUpdatePhysics(0.96f, 0.88f, 0.011f) },
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("preset_pro_fast"),
+              contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+              Text(strings.physicsPresetPro, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+              onClick = { onUpdatePhysics(0.93f, 0.84f, 0.018f) },
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("preset_club_std"),
+              contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+              Text(strings.physicsPresetClub, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+              onClick = { onUpdatePhysics(0.89f, 0.78f, 0.028f) },
+              modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("preset_slow_felt"),
+              contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+              Text(strings.physicsPresetSlow, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+            }
           }
 
           val p = state.settings.physics

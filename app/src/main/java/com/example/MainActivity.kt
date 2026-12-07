@@ -16,6 +16,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -191,64 +193,70 @@ fun PoolVisionRoot(viewModel: PoolVisionViewModel = viewModel()) {
             }
           }
 
-          when (state.selectedTab) {
-            PoolTab.CONTROL ->
-              ControlHubScreen(
-                state = state,
-                strings = strings,
-                onToggleLanguage = viewModel::toggleLanguage,
-                onStartStopCapture = handleStartStop,
-                onToggleOverlayVisible = viewModel::toggleOverlayVisibility,
-                onRequestOverlayPermission = launchOverlayPermission,
-                onRequestNotificationPermission = launchNotificationPermission,
-                onAimAngleDrag = viewModel::setSimulationAimDeg,
-                onManualOffsetChange = viewModel::setManualAngleOffset,
-                onAdjustManualAngle = viewModel::adjustManualAngle,
-                onSpinChange = { eng, fd ->
-                  viewModel.updatePhysicsCalibration(english = eng, followDraw = fd)
-                },
-                modifier = Modifier.weight(1f),
-              )
+          Crossfade(
+            targetState = state.selectedTab,
+            animationSpec = tween(durationMillis = 180),
+            label = "pool_tab_transition",
+            modifier = Modifier.weight(1f),
+          ) { activeTab ->
+            when (activeTab) {
+              PoolTab.CONTROL ->
+                ControlHubScreen(
+                  state = state,
+                  strings = strings,
+                  onToggleLanguage = viewModel::toggleLanguage,
+                  onStartStopCapture = handleStartStop,
+                  onToggleOverlayVisible = viewModel::toggleOverlayVisibility,
+                  onRequestOverlayPermission = launchOverlayPermission,
+                  onRequestNotificationPermission = launchNotificationPermission,
+                  onSelectScenario = viewModel::selectScenario,
+                  onAimAngleDrag = viewModel::setSimulationAimDeg,
+                  onManualOffsetChange = viewModel::setManualAngleOffset,
+                  onAdjustManualAngle = viewModel::adjustManualAngle,
+                  onSpinChange = { eng, fd ->
+                    viewModel.updatePhysicsCalibration(english = eng, followDraw = fd)
+                  },
+                )
 
-            PoolTab.CALIBRATION ->
-              CalibrationStyleScreen(
-                state = state,
-                strings = strings,
-                onSetCalibrationMode = viewModel::setCalibrationMode,
-                onSetAutoDetectTable = viewModel::setAutoDetectTable,
-                onSetFeltProfile = viewModel::setFeltProfile,
-                onCornerDragged = viewModel::updateCorner,
-                onResetCorners = viewModel::resetCorners,
-                onSetPrimaryColor = viewModel::setLineColor,
-                onSetSecondaryColor = viewModel::setSecondaryColor,
-                onSetOpacity = viewModel::setOpacity,
-                onSetStrokeWidth = viewModel::setStrokeWidthDp,
-                onSetShowGhostBall = viewModel::setShowGhostBall,
-                onSetShowIdealComparison = viewModel::setShowIdealComparison,
-                onSetShowBallDiagnostics = viewModel::setShowBallDiagnostics,
-                onUpdatePhysics = { be, ce, fr ->
-                  viewModel.updatePhysicsCalibration(
-                    ballRestitution = be,
-                    cushionRestitution = ce,
-                    clothFriction = fr,
-                  )
-                },
-                onSetAdaptiveMaxFps = viewModel::setAdaptiveMaxFps,
-                modifier = Modifier.weight(1f),
-              )
+              PoolTab.CALIBRATION ->
+                CalibrationStyleScreen(
+                  state = state,
+                  strings = strings,
+                  onSetCalibrationMode = viewModel::setCalibrationMode,
+                  onSetAutoDetectTable = viewModel::setAutoDetectTable,
+                  onSetFeltProfile = viewModel::setFeltProfile,
+                  onCornerDragged = viewModel::updateCorner,
+                  onResetCorners = viewModel::resetCorners,
+                  onSetPrimaryColor = viewModel::setLineColor,
+                  onSetSecondaryColor = viewModel::setSecondaryColor,
+                  onSetOpacity = viewModel::setOpacity,
+                  onSetStrokeWidth = viewModel::setStrokeWidthDp,
+                  onSetShowGhostBall = viewModel::setShowGhostBall,
+                  onSetShowIdealComparison = viewModel::setShowIdealComparison,
+                  onSetShowBallDiagnostics = viewModel::setShowBallDiagnostics,
+                  onUpdatePhysics = { be, ce, fr ->
+                    viewModel.updatePhysicsCalibration(
+                      ballRestitution = be,
+                      cushionRestitution = ce,
+                      clothFriction = fr,
+                    )
+                  },
+                  onSetAdaptiveMaxFps = viewModel::setAdaptiveMaxFps,
+                )
 
-            PoolTab.DIAGNOSTICS ->
-              DiagnosticsScreen(
-                state = state,
-                strings = strings,
-                onRunSampleScreenshotTest = viewModel::analyzeBuiltInSampleScreenshot,
-                onPickScreenshot = {
-                  photoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                  )
-                },
-                modifier = Modifier.weight(1f),
-              )
+              PoolTab.DIAGNOSTICS ->
+                DiagnosticsScreen(
+                  state = state,
+                  strings = strings,
+                  onRunSampleScreenshotTest = viewModel::analyzeBuiltInSampleScreenshot,
+                  onPickScreenshot = {
+                    photoPickerLauncher.launch(
+                      PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                  },
+                  onRunSyntheticBenchmark = viewModel::runSyntheticBenchmark,
+                )
+            }
           }
         }
       }

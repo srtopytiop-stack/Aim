@@ -77,6 +77,8 @@ class PoolModulesTest {
     assertNotNull("Target ball should be hit", plan.targetBall)
     assertEquals(objToPocket.id, plan.targetBall?.id)
     assertNotNull("Ghost ball should be computed", plan.ghostBallCenter)
+    assertNotNull("Cut angle should be computed", plan.cutAngleDeg)
+    assertTrue("Cut angle must be in 0..90 deg", (plan.cutAngleDeg ?: -1f) in 0f..90f)
     assertNotNull("Pocket prediction should lock top-right pocket", plan.pocketPrediction)
     assertEquals(2, plan.pocketPrediction?.pocketId)
     assertTrue(

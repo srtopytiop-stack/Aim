@@ -7,11 +7,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,12 +25,18 @@ import com.example.model.SegmentKind
 import com.example.model.Vec2
 import com.example.model.VisionDiagnosticSnapshot
 import com.example.vision.table.TableHomography
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Hardware-accelerated transparent Android Canvas view rendering predicted cue-ball & object-ball
- * trajectories, ghost ball collision points, pocket locks, and optional diagnostic markers.
+ * trajectories, directional arrowheads, ghost ball collision points, cut-angle telemetry badge,
+ * pocket locks, and optional diagnostic rings.
  *
- * Pre-allocates all Paint and Path objects to guarantee zero GC pressure inside onDraw().
+ * Pre-allocates all Paint, Path, and RectF objects to guarantee zero GC pressure inside onDraw().
  */
 class TrajectoryOverlayView(context: Context) : View(context) {
 
@@ -39,6 +48,8 @@ class TrajectoryOverlayView(context: Context) : View(context) {
   private val primaryPath = Path()
   private val secondaryPath = Path()
   private val idealPath = Path()
+  private val arrowPath = Path()
+  private val badgeRect = RectF()
 
   private val primaryPaint =
     Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -59,6 +70,11 @@ class TrajectoryOverlayView(context: Context) : View(context) {
       style = Paint.Style.STROKE
       strokeCap = Paint.Cap.ROUND
       strokeJoin = Paint.Join.ROUND
+    }
+
+  private val arrowFillPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.FILL
     }
 
   private val idealPaint =
@@ -94,6 +110,16 @@ class TrajectoryOverlayView(context: Context) : View(context) {
       style = Paint.Style.STROKE
     }
 
+  private val badgeBgPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.FILL
+    }
+
+  private val badgeTextPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textAlign = Paint.Align.CENTER
+    }
+
   fun updateState(
     snapshot: VisionDiagnosticSnapshot?,
     appearance: OverlayAppearance,
@@ -104,6 +130,11 @@ class TrajectoryOverlayView(context: Context) : View(context) {
     this.appearance = appearance
     this.homography = homography
     this.overlayVisible = overlayVisible
+    invalidate()
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
     invalidate()
   }
 
@@ -154,19 +185,27 @@ class TrajectoryOverlayView(context: Context) : View(context) {
       primaryPath.reset()
       secondaryPath.reset()
 
+      var lastCuePostPair: Pair<Vec2, Vec2>? = null
+      var lastObjPair: Pair<Vec2, Vec2>? = null
+
       for (seg in plan.segments) {
         val p0 = map.tableToScreenPixels(seg.start, w, h)
         val p1 = map.tableToScreenPixels(seg.end, w, h)
         when (seg.kind) {
-          SegmentKind.CUE_PRE_IMPACT,
+          SegmentKind.CUE_PRE_IMPACT -> {
+            primaryPath.moveTo(p0.x, p0.y)
+            primaryPath.lineTo(p1.x, p1.y)
+          }
           SegmentKind.CUE_POST_IMPACT -> {
             primaryPath.moveTo(p0.x, p0.y)
             primaryPath.lineTo(p1.x, p1.y)
+            lastCuePostPair = p0 to p1
           }
           SegmentKind.OBJECT_PRIMARY,
           SegmentKind.OBJECT_REBOUND -> {
             secondaryPath.moveTo(p0.x, p0.y)
             secondaryPath.lineTo(p1.x, p1.y)
+            lastObjPair = p0 to p1
           }
           SegmentKind.IDEAL_COMPARISON -> Unit
         }
@@ -176,7 +215,15 @@ class TrajectoryOverlayView(context: Context) : View(context) {
       canvas.drawPath(primaryPath, primaryPaint)
       canvas.drawPath(secondaryPath, secondaryPaint)
 
-      // 3. Ghost ball & impact reticle
+      // Directional arrowheads on cue post-impact & final object segment
+      lastCuePostPair?.let { (p0, p1) ->
+        drawArrowHead(canvas, p0, p1, primaryColor, alphaInt, strokePx * 2.4f)
+      }
+      lastObjPair?.let { (p0, p1) ->
+        drawArrowHead(canvas, p0, p1, secondaryColor, alphaInt, strokePx * 2.4f)
+      }
+
+      // 3. Ghost ball & impact reticle + cut angle telemetry badge
       val ghostNorm = plan.ghostBallCenter
       if (appearance.showGhostBall && ghostNorm != null) {
         val ghostPx = map.tableToScreenPixels(ghostNorm, w, h)
@@ -193,6 +240,14 @@ class TrajectoryOverlayView(context: Context) : View(context) {
           val impactPx = map.tableToScreenPixels(impactNorm, w, h)
           canvas.drawCircle(impactPx.x, impactPx.y, 4.5f * density, ghostStrokePaint)
         }
+
+        plan.cutAngleDeg?.let { cutDeg ->
+          val badgeLabel =
+            plan.pocketPrediction?.let { pot ->
+              String.format(Locale.US, "%.0f° • %d%% POT", cutDeg, (pot.confidence * 100).toInt())
+            } ?: String.format(Locale.US, "%.0f° CUT", cutDeg)
+          drawFloatingBadge(canvas, ghostPx.x, ghostPx.y - radiusPx - 14f * density, badgeLabel, density, alphaInt)
+        }
       }
 
       // 4. Pocket lock indicator
@@ -201,7 +256,7 @@ class TrajectoryOverlayView(context: Context) : View(context) {
         pocketLockPaint.color =
           ColorUtils.setAlphaComponent(appearance.pocketLockColorArgb.toInt(), alphaInt)
         pocketLockPaint.strokeWidth = 3f * density
-        canvas.drawCircle(pocketPx.x, pocketPx.y, 18f * density, pocketLockPaint)
+        canvas.drawCircle(pocketPx.x, pocketPx.y, 19f * density, pocketLockPaint)
         canvas.drawCircle(pocketPx.x, pocketPx.y, 10f * density, pocketLockPaint)
       }
     }
@@ -224,6 +279,55 @@ class TrajectoryOverlayView(context: Context) : View(context) {
         canvas.drawCircle(centerPx.x, centerPx.y, radiusPx, ballRingPaint)
       }
     }
+  }
+
+  private fun drawArrowHead(
+    canvas: Canvas,
+    start: Vec2,
+    end: Vec2,
+    colorInt: Int,
+    alphaInt: Int,
+    headSize: Float,
+  ) {
+    val len = start.distanceTo(end)
+    if (len < headSize * 1.4f) return
+    val angle = atan2(end.y - start.y, end.x - start.x)
+    val leftAngle = angle + Math.toRadians(152.0).toFloat()
+    val rightAngle = angle - Math.toRadians(152.0).toFloat()
+
+    arrowPath.reset()
+    arrowPath.moveTo(end.x, end.y)
+    arrowPath.lineTo(end.x + cos(leftAngle) * headSize, end.y + sin(leftAngle) * headSize)
+    arrowPath.lineTo(end.x + cos(rightAngle) * headSize, end.y + sin(rightAngle) * headSize)
+    arrowPath.close()
+
+    arrowFillPaint.color = ColorUtils.setAlphaComponent(colorInt, alphaInt)
+    canvas.drawPath(arrowPath, arrowFillPaint)
+  }
+
+  private fun drawFloatingBadge(
+    canvas: Canvas,
+    cx: Float,
+    cy: Float,
+    text: String,
+    density: Float,
+    alphaInt: Int,
+  ) {
+    badgeTextPaint.textSize = 11f * density
+    val textW = badgeTextPaint.measureText(text)
+    val padH = 8f * density
+    val boxW = textW + padH * 2f
+    val boxH = 20f * density
+    val safeCx = cx.coerceIn(boxW * 0.5f + 8f, (width - boxW * 0.5f - 8f).coerceAtLeast(boxW * 0.5f + 8f))
+    val safeCy = cy.coerceAtLeast(boxH * 0.5f + 8f)
+
+    badgeRect.set(safeCx - boxW * 0.5f, safeCy - boxH * 0.5f, safeCx + boxW * 0.5f, safeCy + boxH * 0.5f)
+    badgeBgPaint.color = ColorUtils.setAlphaComponent(0xFF07110E.toInt(), (alphaInt * 0.85f).toInt())
+    canvas.drawRoundRect(badgeRect, 10f * density, 10f * density, badgeBgPaint)
+
+    badgeTextPaint.color = ColorUtils.setAlphaComponent(0xFFE7F3EE.toInt(), alphaInt)
+    val textY = safeCy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+    canvas.drawText(text, safeCx, textY, badgeTextPaint)
   }
 
   private fun drawTableBoundaryAndPockets(
@@ -263,6 +367,62 @@ class TrajectoryOverlayView(context: Context) : View(context) {
   }
 }
 
+private class DraggablePillLayout(
+  context: Context,
+  private val onDragMove: (dx: Int, dy: Int) -> Unit,
+  private val onDragEnd: () -> Unit,
+) : LinearLayout(context) {
+
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private var startRawX = 0f
+  private var startRawY = 0f
+  private var lastRawX = 0f
+  private var lastRawY = 0f
+  private var isDragging = false
+
+  override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        startRawX = ev.rawX
+        startRawY = ev.rawY
+        lastRawX = ev.rawX
+        lastRawY = ev.rawY
+        isDragging = false
+        return false
+      }
+      MotionEvent.ACTION_MOVE -> {
+        if (abs(ev.rawX - startRawX) > touchSlop || abs(ev.rawY - startRawY) > touchSlop) {
+          isDragging = true
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    when (event.actionMasked) {
+      MotionEvent.ACTION_MOVE -> {
+        val dx = (event.rawX - lastRawX).toInt()
+        val dy = (event.rawY - lastRawY).toInt()
+        lastRawX = event.rawX
+        lastRawY = event.rawY
+        if (dx != 0 || dy != 0) {
+          onDragMove(dx, dy)
+        }
+        return true
+      }
+      MotionEvent.ACTION_UP,
+      MotionEvent.ACTION_CANCEL -> {
+        isDragging = false
+        onDragEnd()
+        return true
+      }
+    }
+    return super.onTouchEvent(event)
+  }
+}
+
 /**
  * Manages the Android WindowManager TYPE_APPLICATION_OVERLAY trajectory canvas and compact
  * draggable floating HUD pill for live manual play.
@@ -271,6 +431,7 @@ class OverlayController(
   private val context: Context,
   private val onToggleVisibility: () -> Unit,
   private val onAdjustAngle: (Float) -> Unit,
+  private val onResetAngle: () -> Unit,
   private val onStopSession: () -> Unit,
   private val onExcludedRectsChanged: (List<Rect>) -> Unit,
 ) {
@@ -312,7 +473,6 @@ class OverlayController(
     windowManager.addView(view, canvasParams)
     canvasView = view
 
-    val pill = buildFloatingPill()
     val pParams =
       WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -326,6 +486,7 @@ class OverlayController(
         y = 140
       }
 
+    val pill = buildFloatingPill(pParams)
     windowManager.addView(pill, pParams)
     pillView = pill
     pillParams = pParams
@@ -365,17 +526,33 @@ class OverlayController(
     }
   }
 
-  private fun buildFloatingPill(): View {
+  private fun buildFloatingPill(params: WindowManager.LayoutParams): View {
     val density = context.resources.displayMetrics.density
     val padH = (12 * density).toInt()
-    val padV = (8 * density).toInt()
+    val padV = (6 * density).toInt()
 
-    val container =
-      LinearLayout(context).apply {
+    lateinit var container: DraggablePillLayout
+    container =
+      DraggablePillLayout(
+        context = context,
+        onDragMove = { dx, dy ->
+          params.x += dx
+          params.y += dy
+          runCatching { windowManager.updateViewLayout(container, params) }
+        },
+        onDragEnd = { notifyExcludedRects() },
+      ).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(padH, padV, padH, padV)
-        setBackgroundColor(0xD90A1713.toInt())
+        elevation = 8f * density
+        background =
+          GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 24f * density
+            setColor(0xE6081410.toInt())
+            setStroke((1.2f * density).toInt().coerceAtLeast(1), 0x8000E5FF.toInt())
+          }
       }
 
     fun makeActionChip(label: String, textColor: Int, onClick: () -> Unit): TextView =
@@ -383,7 +560,7 @@ class OverlayController(
         text = label
         textSize = 12f
         setTextColor(textColor)
-        setPadding((8 * density).toInt(), (6 * density).toInt(), (8 * density).toInt(), (6 * density).toInt())
+        setPadding((8 * density).toInt(), (7 * density).toInt(), (8 * density).toInt(), (7 * density).toInt())
         setOnClickListener { onClick() }
       }
 
@@ -391,35 +568,11 @@ class OverlayController(
     visibilityLabel = toggleChip
 
     container.addView(toggleChip)
-    container.addView(makeActionChip("-1°", 0xFFE2F1EC.toInt()) { onAdjustAngle(-1f) })
-    container.addView(makeActionChip("+1°", 0xFFE2F1EC.toInt()) { onAdjustAngle(1f) })
+    container.addView(makeActionChip("-1°", 0xFFE7F3EE.toInt()) { onAdjustAngle(-1f) })
+    container.addView(makeActionChip("0°", 0xFFFFB300.toInt()) { onResetAngle() })
+    container.addView(makeActionChip("+1°", 0xFFE7F3EE.toInt()) { onAdjustAngle(1f) })
     container.addView(makeActionChip("■", 0xFFFF5252.toInt()) { onStopSession() })
 
-    var initialX = 0
-    var initialY = 0
-    var touchStartX = 0f
-    var touchStartY = 0f
-
-    container.setOnTouchListener { _, event ->
-      val params = pillParams ?: return@setOnTouchListener false
-      when (event.action) {
-        MotionEvent.ACTION_DOWN -> {
-          initialX = params.x
-          initialY = params.y
-          touchStartX = event.rawX
-          touchStartY = event.rawY
-          false
-        }
-        MotionEvent.ACTION_MOVE -> {
-          params.x = initialX + (event.rawX - touchStartX).toInt()
-          params.y = initialY + (event.rawY - touchStartY).toInt()
-          runCatching { windowManager.updateViewLayout(container, params) }
-          notifyExcludedRects()
-          true
-        }
-        else -> false
-      }
-    }
     return container
   }
 }

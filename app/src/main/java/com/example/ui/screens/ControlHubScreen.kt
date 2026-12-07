@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -60,8 +64,10 @@ import com.example.PoolVisionUiState
 import com.example.R
 import com.example.ui.AppStrings
 import com.example.ui.components.InteractiveTablePreview
+import com.example.vision.ScenarioPreset
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ControlHubScreen(
   state: PoolVisionUiState,
@@ -71,6 +77,7 @@ fun ControlHubScreen(
   onToggleOverlayVisible: () -> Unit,
   onRequestOverlayPermission: () -> Unit,
   onRequestNotificationPermission: () -> Unit,
+  onSelectScenario: (ScenarioPreset) -> Unit,
   onAimAngleDrag: (Float) -> Unit,
   onManualOffsetChange: (Float) -> Unit,
   onAdjustManualAngle: (Float) -> Unit,
@@ -263,8 +270,8 @@ fun ControlHubScreen(
     }
 
     // 3. Permission Readiness Cards
-    if (!state.hasOverlayPermission || !state.hasNotificationPermission) {
-      item {
+    item {
+      AnimatedVisibility(visible = !state.hasOverlayPermission || !state.hasNotificationPermission) {
         Card(
           modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
           shape = RoundedCornerShape(16.dp),
@@ -302,7 +309,7 @@ fun ControlHubScreen(
       }
     }
 
-    // 4. Interactive Normalized Table & Trajectory Preview
+    // 4. Interactive Normalized Table & Trajectory Preview + Shot Telemetry
     item {
       Card(
         modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
@@ -311,7 +318,7 @@ fun ControlHubScreen(
       ) {
         Column(
           modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -344,6 +351,22 @@ fun ControlHubScreen(
             }
           }
 
+          if (!state.isCapturing) {
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              ScenarioPreset.entries.forEach { preset ->
+                FilterChip(
+                  selected = state.selectedScenario == preset,
+                  onClick = { onSelectScenario(preset) },
+                  label = { Text(strings.scenarioLabel(preset)) },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("scenario_${preset.name.lowercase()}"),
+                )
+              }
+            }
+          }
+
           InteractiveTablePreview(
             snapshot = state.snapshot,
             appearance = state.settings.appearance,
@@ -353,6 +376,40 @@ fun ControlHubScreen(
             onAimAngleDrag = onAimAngleDrag,
             modifier = Modifier.testTag("interactive_table_preview"),
           )
+
+          // Live Shot Telemetry Bar
+          val plan = state.snapshot.trajectoryPlan
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            ShotMetricPill(
+              label = strings.shotTelemetryCut,
+              value = plan?.cutAngleDeg?.let { String.format(Locale.US, "%.1f°", it) } ?: "--",
+              modifier = Modifier.weight(1f),
+            )
+            ShotMetricPill(
+              label = strings.shotTelemetryTarget,
+              value = plan?.targetBall?.let { strings.ballTypeLabel(it.type) } ?: "--",
+              modifier = Modifier.weight(1f),
+            )
+            ShotMetricPill(
+              label = strings.shotTelemetryPocket,
+              value = plan?.pocketPrediction?.let { strings.pocketShortName(it.pocketNameKey) } ?: "--",
+              modifier = Modifier.weight(1f),
+            )
+          }
+
+          if (!state.isCapturing) {
+            LabeledSliderRow(
+              label = strings.aimSweepLabel,
+              valueText = String.format(Locale.US, "%.1f°", state.simulationAimDeg),
+              value = state.simulationAimDeg,
+              valueRange = -180f..180f,
+              testTag = "preview_aim_sweep_slider",
+              onValueChange = onAimAngleDrag,
+            )
+          }
 
           Text(
             text = strings.interactiveTableHint,
@@ -405,12 +462,7 @@ fun ControlHubScreen(
 
             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
               Text(
-                text =
-                  String.format(
-                    Locale.US,
-                    "%+.1f°",
-                    state.settings.manualAngleOffsetDeg,
-                  ),
+                text = String.format(Locale.US, "%+.1f°", state.settings.manualAngleOffsetDeg),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
               )
@@ -464,6 +516,37 @@ fun ControlHubScreen(
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun ShotMetricPill(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(10.dp),
+    color = MaterialTheme.colorScheme.surface,
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+      )
+      Text(
+        text = value,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
       )
     }
   }

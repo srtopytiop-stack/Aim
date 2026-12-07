@@ -25,8 +25,10 @@ import com.example.model.TableCalibration
 import com.example.model.Vec2
 import com.example.model.VisionDiagnosticSnapshot
 import com.example.overlay.OverlayController
+import com.example.vision.BenchmarkReport
 import com.example.vision.OpenCvRuntime
 import com.example.vision.PoolVisionPipeline
+import com.example.vision.ScenarioPreset
 import com.example.vision.table.TableHomography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,12 +50,13 @@ data class PoolVisionUiState(
   val hasOverlayPermission: Boolean = false,
   val hasNotificationPermission: Boolean = true,
   val openCvLoaded: Boolean = false,
-  val simulationAimDeg: Float = -6.5f,
+  val selectedScenario: ScenarioPreset = ScenarioPreset.STANDARD_CUT,
+  val simulationAimDeg: Float = ScenarioPreset.STANDARD_CUT.defaultAimDeg,
   val snapshot: VisionDiagnosticSnapshot = VisionDiagnosticSnapshot(),
   val homography: TableHomography =
     TableHomography.fromScreenNormCorners(TableCalibration.defaultNormalizedCorners()),
   val lastAnalyzedSourceLabel: String = "Interactive Physics Preview",
-  val statusMessage: String? = null,
+  val benchmarkReport: BenchmarkReport? = null,
 )
 
 class PoolVisionViewModel(application: Application) : AndroidViewModel(application) {
@@ -73,6 +76,7 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
       context = application,
       onToggleVisibility = { toggleOverlayVisibility() },
       onAdjustAngle = { delta -> adjustManualAngle(delta) },
+      onResetAngle = { setManualAngleOffset(0f) },
       onStopSession = { stopCaptureAndOverlay() },
       onExcludedRectsChanged = { rects -> captureService?.setExcludedOverlayRects(rects) },
     )
@@ -137,17 +141,32 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
     val cvReady = OpenCvRuntime.ensureInitialized()
     _uiState.update { it.copy(openCvLoaded = cvReady) }
     refreshPermissions()
-    recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg)
+    recomputeSimulation(
+      settings = _uiState.value.settings,
+      aimDeg = _uiState.value.simulationAimDeg,
+      scenario = _uiState.value.selectedScenario,
+    )
 
     viewModelScope.launch {
       prefs.settingsFlow.collect { newSettings ->
         captureService?.setMaxAdaptiveFps(newSettings.adaptiveMaxFps)
-        _uiState.update { it.copy(settings = newSettings) }
         if (!_uiState.value.isCapturing) {
-          recomputeSimulation(newSettings, _uiState.value.simulationAimDeg)
+          _uiState.update { it.copy(settings = newSettings) }
+          recomputeSimulation(newSettings, _uiState.value.simulationAimDeg, _uiState.value.selectedScenario)
         } else {
+          // Immediately recompute trajectory on latest detected balls so angle/spin/physics edits
+          // feel instantaneous (60fps) on the floating overlay without waiting for next capture frame.
+          val updatedSnap = pipeline.recomputeTrajectoryOnly(_uiState.value.snapshot, newSettings)
+          val updatedMap = TableHomography.fromScreenNormCorners(newSettings.calibration.cornersNormScreen)
+          _uiState.update {
+            it.copy(
+              settings = newSettings,
+              snapshot = updatedSnap,
+              homography = if (newSettings.autoDetectTable) it.homography else updatedMap,
+            )
+          }
           overlayController.updateOverlay(
-            snapshot = _uiState.value.snapshot,
+            snapshot = updatedSnap,
             appearance = newSettings.appearance,
             homography = _uiState.value.homography,
             overlayVisible = newSettings.overlayVisible,
@@ -177,6 +196,18 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
 
   fun selectTab(tab: PoolTab) {
     _uiState.update { it.copy(selectedTab = tab) }
+  }
+
+  fun selectScenario(preset: ScenarioPreset) {
+    _uiState.update {
+      it.copy(
+        selectedScenario = preset,
+        simulationAimDeg = preset.defaultAimDeg,
+      )
+    }
+    if (!_uiState.value.isCapturing) {
+      recomputeSimulation(_uiState.value.settings, preset.defaultAimDeg, preset)
+    }
   }
 
   fun toggleLanguage() {
@@ -276,7 +307,7 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
   fun setSimulationAimDeg(deg: Float) {
     _uiState.update { it.copy(simulationAimDeg = deg) }
     if (!_uiState.value.isCapturing) {
-      recomputeSimulation(_uiState.value.settings, deg)
+      recomputeSimulation(_uiState.value.settings, deg, _uiState.value.selectedScenario)
     }
   }
 
@@ -322,7 +353,7 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
     )
     pipeline.resetTracking()
     _uiState.update { it.copy(isCapturing = false) }
-    recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg)
+    recomputeSimulation(_uiState.value.settings, _uiState.value.simulationAimDeg, _uiState.value.selectedScenario)
   }
 
   fun analyzeBuiltInSampleScreenshot() {
@@ -344,6 +375,20 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
           snapshot = snap,
           homography = map,
           lastAnalyzedSourceLabel = "Built-in Sample Table",
+        )
+      }
+    }
+  }
+
+  fun runSyntheticBenchmark() {
+    viewModelScope.launch(Dispatchers.Default) {
+      val (snap, map, report) = pipeline.runSyntheticAccuracyBenchmark(_uiState.value.settings)
+      _uiState.update {
+        it.copy(
+          snapshot = snap,
+          homography = map,
+          benchmarkReport = report,
+          lastAnalyzedSourceLabel = "Synthetic Accuracy Benchmark",
         )
       }
     }
@@ -377,10 +422,14 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
     }
   }
 
-  private fun recomputeSimulation(settings: UserSettings, aimDeg: Float) {
+  private fun recomputeSimulation(
+    settings: UserSettings,
+    aimDeg: Float,
+    scenario: ScenarioPreset,
+  ) {
     val (snap, map) =
       pipeline.computeSimulatedSnapshot(
-        balls = PoolVisionPipeline.sampleScenarioBalls(),
+        balls = PoolVisionPipeline.ballsForScenario(scenario),
         cueAimDeg = aimDeg,
         settings = settings,
       )
@@ -388,7 +437,7 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
       it.copy(
         snapshot = snap,
         homography = map,
-        lastAnalyzedSourceLabel = "Interactive Physics Preview",
+        lastAnalyzedSourceLabel = "Interactive Physics Preview (${scenario.name})",
       )
     }
   }

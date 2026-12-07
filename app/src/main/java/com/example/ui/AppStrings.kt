@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.model.AimSource
 import com.example.model.BallType
 import com.example.model.FeltProfile
+import com.example.vision.ScenarioPreset
 
 data class AppStrings(
   val isArabic: Boolean,
@@ -26,6 +27,10 @@ data class AppStrings(
   val permGrantAction: String,
   val interactiveTableTitle: String,
   val interactiveTableHint: String,
+  val shotTelemetryCut: String,
+  val shotTelemetryTarget: String,
+  val shotTelemetryPocket: String,
+  val aimSweepLabel: String,
   val manualAngleTitle: String,
   val angleOffsetLabel: String,
   val resetAngle: String,
@@ -47,6 +52,9 @@ data class AppStrings(
   val showIdealVsCalibratedLabel: String,
   val showBallDiagnosticsLabel: String,
   val physicsCalibrationTitle: String,
+  val physicsPresetPro: String,
+  val physicsPresetClub: String,
+  val physicsPresetSlow: String,
   val ballRestitutionLabel: String,
   val cushionRestitutionLabel: String,
   val clothFrictionLabel: String,
@@ -68,6 +76,8 @@ data class AppStrings(
   val visionLabTitle: String,
   val runSampleTest: String,
   val pickScreenshot: String,
+  val runBenchmark: String,
+  val benchmarkTitle: String,
   val lastAnalyzedPrefix: String,
   val detectedBallsTitle: String,
   val noBallsDetected: String,
@@ -125,6 +135,34 @@ data class AppStrings(
         AimSource.MANUAL_OVERRIDE -> "Manual Override"
       }
     }
+
+  fun scenarioLabel(preset: ScenarioPreset): String =
+    if (isArabic) {
+      when (preset) {
+        ScenarioPreset.STANDARD_CUT -> "ضربة قطع"
+        ScenarioPreset.BANK_REBOUND -> "ارتداد حافة"
+        ScenarioPreset.CLUSTER_BREAK -> "تفريق"
+        ScenarioPreset.EIGHT_BALL_POT -> "إسقاط 8"
+      }
+    } else {
+      when (preset) {
+        ScenarioPreset.STANDARD_CUT -> "Cut Shot"
+        ScenarioPreset.BANK_REBOUND -> "Bank Shot"
+        ScenarioPreset.CLUSTER_BREAK -> "Cluster"
+        ScenarioPreset.EIGHT_BALL_POT -> "8-Ball"
+      }
+    }
+
+  fun pocketShortName(nameKey: String): String =
+    when (nameKey) {
+      "pocket_tl" -> if (isArabic) "أعلى يسار" else "Top-Left"
+      "pocket_tm" -> if (isArabic) "أعلى وسط" else "Top-Side"
+      "pocket_tr" -> if (isArabic) "أعلى يمين" else "Top-Right"
+      "pocket_bl" -> if (isArabic) "أسفل يسار" else "Bot-Left"
+      "pocket_bm" -> if (isArabic) "أسفل وسط" else "Bot-Side"
+      "pocket_br" -> if (isArabic) "أسفل يمين" else "Bot-Right"
+      else -> nameKey
+    }
 }
 
 val StringsEn =
@@ -149,7 +187,11 @@ val StringsEn =
     permGranted = "Granted",
     permGrantAction = "Grant",
     interactiveTableTitle = "Normalized Table & Aim Simulator",
-    interactiveTableHint = "Drag across the table to test trajectory, ghost ball & rebounds",
+    interactiveTableHint = "Drag anywhere on the felt to test cut angles, rebounds & ghost ball",
+    shotTelemetryCut = "Cut Angle",
+    shotTelemetryTarget = "Target",
+    shotTelemetryPocket = "Pocket",
+    aimSweepLabel = "Preview Aim Angle",
     manualAngleTitle = "Manual Angle Correction",
     angleOffsetLabel = "Fine Offset",
     resetAngle = "Reset 0°",
@@ -171,6 +213,9 @@ val StringsEn =
     showIdealVsCalibratedLabel = "Compare Ideal vs Calibrated Path",
     showBallDiagnosticsLabel = "Show Ball Classification Rings",
     physicsCalibrationTitle = "2D Physics Coefficients",
+    physicsPresetPro = "Pro Fast",
+    physicsPresetClub = "Club Std",
+    physicsPresetSlow = "Slow Felt",
     ballRestitutionLabel = "Ball Restitution (e)",
     cushionRestitutionLabel = "Cushion Bounce",
     clothFrictionLabel = "Cloth Friction (μ)",
@@ -190,8 +235,10 @@ val StringsEn =
     cpuTimeLabel = "CPU Thread",
     droppedFramesLabel = "Dropped",
     visionLabTitle = "Screenshot Vision & Physics Lab",
-    runSampleTest = "Analyze Built-in Table",
+    runSampleTest = "Analyze Sample",
     pickScreenshot = "Pick Screenshot",
+    runBenchmark = "Run Accuracy Benchmark",
+    benchmarkTitle = "Synthetic Vision Benchmark",
     lastAnalyzedPrefix = "Source:",
     detectedBallsTitle = "Detected Balls (Normalized 0..1)",
     noBallsDetected = "No balls detected in current frame",
@@ -222,7 +269,11 @@ val StringsAr =
     permGranted = "ممنوح",
     permGrantAction = "تفعيل",
     interactiveTableTitle = "محاكي الطاولة الموحّدة والتوجيه",
-    interactiveTableHint = "اسحب على الطاولة لاختبار المسار والارتدادات والكرة الشبح",
+    interactiveTableHint = "اسحب في أي مكان على الطاولة لاختبار زوايا القطع والارتداد والكرة الشبح",
+    shotTelemetryCut = "زاوية القطع",
+    shotTelemetryTarget = "الهدف",
+    shotTelemetryPocket = "الجيب",
+    aimSweepLabel = "زاوية المعاينة",
     manualAngleTitle = "تصحيح الزاوية اليدوي",
     angleOffsetLabel = "ضبط دقيق",
     resetAngle = "تصفير 0°",
@@ -244,6 +295,9 @@ val StringsAr =
     showIdealVsCalibratedLabel = "مقارنة المسار المثالي بالمعاير",
     showBallDiagnosticsLabel = "حلقات تشخيص تصنيف الكرات",
     physicsCalibrationTitle = "معاملات الفيزياء ثنائية الأبعاد",
+    physicsPresetPro = "احترافي سريع",
+    physicsPresetClub = "نادي قياسي",
+    physicsPresetSlow = "قماش بطيء",
     ballRestitutionLabel = "معامل ارتداد الكرات (e)",
     cushionRestitutionLabel = "ارتداد الحواف",
     clothFrictionLabel = "احتكاك القماش (μ)",
@@ -263,8 +317,10 @@ val StringsAr =
     cpuTimeLabel = "وقت المعالج",
     droppedFramesLabel = "إطارات متجاوزة",
     visionLabTitle = "مختبر اختبار اللقطات والرؤية",
-    runSampleTest = "تحليل صورة طاولة قياسية",
+    runSampleTest = "تحليل صورة قياسية",
     pickScreenshot = "اختيار لقطة شاشة",
+    runBenchmark = "تشغيل اختبار الدقة الشامل",
+    benchmarkTitle = "نتيجة اختبار الدقة الاصطناعي",
     lastAnalyzedPrefix = "المصدر:",
     detectedBallsTitle = "الكرات المكتشفة (إحداثيات 0..1)",
     noBallsDetected = "لم يتم اكتشاف كرات في الإطار الحالي",

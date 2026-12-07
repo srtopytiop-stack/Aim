@@ -141,8 +141,11 @@ class ExampleRobolectricTest {
 
     composeTestRule.onNodeWithTag("nav_tab_diagnostics").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("diagnostics_list").performScrollToNode(hasTestTag("run_sample_vision_button"))
-    composeTestRule.onNodeWithTag("run_sample_vision_button").assertIsDisplayed().performClick()
-    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("diagnostics_list").performScrollToNode(hasTestTag("run_benchmark_button"))
+    composeTestRule.onNodeWithTag("run_benchmark_button").assertIsDisplayed().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 3000) {
+      composeTestRule.onAllNodesWithText("نتيجة اختبار الدقة الاصطناعي").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("benchmark_report_card").assertIsDisplayed()
   }
 }
