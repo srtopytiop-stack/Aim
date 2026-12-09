@@ -16,6 +16,7 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.capture.CaptureFrameEvent
+import com.example.capture.CaptureSessionState
 import com.example.capture.FrameAnalysisListener
 import com.example.capture.ScreenCaptureService
 import com.example.data.PreferencesRepository
@@ -125,10 +126,24 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
         serviceStateJob?.cancel()
         serviceStateJob =
           viewModelScope.launch {
-            svc.isCapturing.collect { active ->
-              _uiState.update { it.copy(isCapturing = active) }
-              if (!active) {
-                overlayController.detach()
+            var sawActive = false
+            svc.sessionState.collect { sessionState ->
+              when (sessionState) {
+                CaptureSessionState.ACTIVE -> {
+                  sawActive = true
+                  _uiState.update { it.copy(isCapturing = true) }
+                }
+                CaptureSessionState.STARTING -> {
+                  _uiState.update { it.copy(isCapturing = true) }
+                }
+                CaptureSessionState.STOPPED,
+                CaptureSessionState.ERROR -> {
+                  if (sawActive || sessionState == CaptureSessionState.ERROR) {
+                    _uiState.update { it.copy(isCapturing = false) }
+                    overlayController.detach()
+                  }
+                }
+                CaptureSessionState.IDLE -> Unit
               }
             }
           }
@@ -416,9 +431,18 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
   fun analyzeUriScreenshot(uri: Uri) {
     viewModelScope.launch(Dispatchers.IO) {
       val ctx = getApplication<Application>()
+      val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      ctx.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, boundsOpts)
+      }
+      val sampleSize = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxEdgePx = 1600)
       val decoded: Bitmap? =
         ctx.contentResolver.openInputStream(uri)?.use { stream ->
-          val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+          val opts =
+            BitmapFactory.Options().apply {
+              inPreferredConfig = Bitmap.Config.ARGB_8888
+              inSampleSize = sampleSize
+            }
           BitmapFactory.decodeStream(stream, null, opts)
         }
       if (decoded != null) {
@@ -442,6 +466,16 @@ class PoolVisionViewModel(application: Application) : AndroidViewModel(applicati
         }
       }
     }
+  }
+
+  private fun computeInSampleSize(width: Int, height: Int, maxEdgePx: Int): Int {
+    if (width <= 0 || height <= 0) return 1
+    var sampleSize = 1
+    var longest = maxOf(width, height)
+    while (longest / sampleSize > maxEdgePx) {
+      sampleSize *= 2
+    }
+    return sampleSize
   }
 
   private fun recomputeSimulation(

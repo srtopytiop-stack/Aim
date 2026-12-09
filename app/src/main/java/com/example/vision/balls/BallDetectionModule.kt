@@ -324,11 +324,32 @@ class BallDetectionModule {
         if (cy < minY) minY = cy
         if (cy > maxY) maxY = cy
 
-        val neighbors = intArrayOf(cur - 1, cur + 1, cur - WARP_W, cur + WARP_W)
-        for (nb in neighbors) {
-          if (nb in fg.indices && fg[nb] && !visited[nb]) {
-            visited[nb] = true
-            queue[tail++] = nb
+        if (cx > 0) {
+          val left = cur - 1
+          if (fg[left] && !visited[left]) {
+            visited[left] = true
+            queue[tail++] = left
+          }
+        }
+        if (cx < WARP_W - 1) {
+          val right = cur + 1
+          if (fg[right] && !visited[right]) {
+            visited[right] = true
+            queue[tail++] = right
+          }
+        }
+        if (cy > 0) {
+          val up = cur - WARP_W
+          if (fg[up] && !visited[up]) {
+            visited[up] = true
+            queue[tail++] = up
+          }
+        }
+        if (cy < WARP_H - 1) {
+          val down = cur + WARP_W
+          if (fg[down] && !visited[down]) {
+            visited[down] = true
+            queue[tail++] = down
           }
         }
       }

@@ -227,7 +227,8 @@ class TrajectoryOverlayView(context: Context) : View(context) {
       val ghostNorm = plan.ghostBallCenter
       if (appearance.showGhostBall && ghostNorm != null) {
         val ghostPx = map.tableToScreenPixels(ghostNorm, w, h)
-        val edgePx = map.tableToScreenPixels(Vec2(ghostNorm.x, ghostNorm.y + 0.0255f), w, h)
+        val cueRadiusNorm = snap.balls.firstOrNull { it.type == BallType.CUE }?.radiusNorm ?: 0.0255f
+        val edgePx = map.tableToScreenPixels(Vec2(ghostNorm.x, ghostNorm.y + cueRadiusNorm), w, h)
         val radiusPx = ghostPx.distanceTo(edgePx).coerceIn(8f * density, 34f * density)
 
         ghostFillPaint.color = ColorUtils.setAlphaComponent(primaryColor, (alphaInt * 0.16f).toInt())
@@ -536,8 +537,11 @@ class OverlayController(
       DraggablePillLayout(
         context = context,
         onDragMove = { dx, dy ->
-          params.x += dx
-          params.y += dy
+          val dm = context.resources.displayMetrics
+          val maxX = (dm.widthPixels - container.width).coerceAtLeast(0)
+          val maxY = (dm.heightPixels - container.height).coerceAtLeast(0)
+          params.x = (params.x + dx).coerceIn(0, maxX)
+          params.y = (params.y + dy).coerceIn(0, maxY)
           runCatching { windowManager.updateViewLayout(container, params) }
         },
         onDragEnd = { notifyExcludedRects() },
@@ -559,8 +563,11 @@ class OverlayController(
       TextView(context).apply {
         text = label
         textSize = 12f
+        gravity = Gravity.CENTER
+        minHeight = (48 * density).toInt()
+        minWidth = (36 * density).toInt()
         setTextColor(textColor)
-        setPadding((8 * density).toInt(), (7 * density).toInt(), (8 * density).toInt(), (7 * density).toInt())
+        setPadding((8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt(), (8 * density).toInt())
         setOnClickListener { onClick() }
       }
 

@@ -14,6 +14,7 @@ class FrameBufferPool {
   private var analysisBitmap: Bitmap? = null
   private var argbPixels: IntArray = IntArray(0)
   private var previousLumaSample: IntArray = IntArray(0)
+  @Volatile private var isReleased: Boolean = false
 
   val width: Int
     get() = analysisBitmap?.width ?: 0
@@ -48,12 +49,14 @@ class FrameBufferPool {
     image: Image,
     excludedRectsInAnalysisCoords: List<Rect>,
   ): Bitmap? {
+    if (isReleased) return null
     val plane = image.planes.firstOrNull() ?: return null
     val width = image.width
     val height = image.height
     if (width <= 0 || height <= 0) return null
 
     val bitmap = ensureCapacity(width, height)
+    if (bitmap.isRecycled) return null
     val buffer: ByteBuffer = plane.buffer
     val pixelStride = plane.pixelStride
     val rowStride = plane.rowStride
@@ -118,6 +121,7 @@ class FrameBufferPool {
    */
   @Synchronized
   fun computeMotionScore(bitmap: Bitmap): Float {
+    if (isReleased || bitmap.isRecycled) return 0f
     val w = bitmap.width
     val h = bitmap.height
     if (w < 8 || h < 8) return 1f
@@ -138,7 +142,14 @@ class FrameBufferPool {
   }
 
   @Synchronized
+  fun resetForNewSession() {
+    isReleased = false
+    previousLumaSample.fill(0)
+  }
+
+  @Synchronized
   fun release() {
+    isReleased = true
     analysisBitmap?.recycle()
     analysisBitmap = null
     argbPixels = IntArray(0)

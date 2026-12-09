@@ -50,6 +50,14 @@ data class CaptureFrameEvent(
   val timestampMs: Long,
 )
 
+enum class CaptureSessionState {
+  IDLE,
+  STARTING,
+  ACTIVE,
+  STOPPED,
+  ERROR,
+}
+
 interface FrameAnalysisListener {
   fun onCapturedFrame(event: CaptureFrameEvent)
 }
@@ -92,13 +100,16 @@ class ScreenCaptureService : Service() {
   @Volatile private var excludedOverlayRectsScreen: List<Rect> = emptyList()
   @Volatile private var frameListener: FrameAnalysisListener? = null
 
+  private val _sessionState = MutableStateFlow(CaptureSessionState.IDLE)
+  val sessionState: StateFlow<CaptureSessionState> = _sessionState.asStateFlow()
+
   private val _isCapturing = MutableStateFlow(false)
   val isCapturing: StateFlow<Boolean> = _isCapturing.asStateFlow()
 
   private val projectionCallback =
     object : MediaProjection.Callback() {
       override fun onStop() {
-        stopCaptureSession(removeForeground = true)
+        stopCaptureSession(removeForeground = true, finalState = CaptureSessionState.STOPPED)
         stopSelf()
       }
     }
@@ -128,9 +139,11 @@ class ScreenCaptureService : Service() {
           }
 
         if (resultCode == Activity.RESULT_OK && resultData != null) {
+          _sessionState.value = CaptureSessionState.STARTING
           promoteToForeground()
           startMediaProjection(resultCode, resultData)
         } else {
+          _sessionState.value = CaptureSessionState.ERROR
           stopSelf()
         }
       }
@@ -147,13 +160,13 @@ class ScreenCaptureService : Service() {
   }
 
   override fun onDestroy() {
-    stopCaptureSession(removeForeground = true)
+    stopCaptureSession(removeForeground = true, finalState = CaptureSessionState.STOPPED, joinThread = true)
     bufferPool.release()
     super.onDestroy()
   }
 
   fun stopCaptureFromClient() {
-    stopCaptureSession(removeForeground = true)
+    stopCaptureSession(removeForeground = true, finalState = CaptureSessionState.STOPPED, joinThread = false)
     stopSelf()
   }
 
@@ -187,13 +200,15 @@ class ScreenCaptureService : Service() {
   }
 
   private fun startMediaProjection(resultCode: Int, data: Intent) {
-    stopCaptureSession(removeForeground = false)
+    stopCaptureSession(removeForeground = false, finalState = CaptureSessionState.STARTING, joinThread = true)
     refreshDisplayMetrics()
+    bufferPool.resetForNewSession()
 
     val projectionManager =
       getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
     val projection = projectionManager.getMediaProjection(resultCode, data)
     if (projection == null) {
+      _sessionState.value = CaptureSessionState.ERROR
       stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
       return
@@ -212,6 +227,7 @@ class ScreenCaptureService : Service() {
     processedCount = 0
     droppedFrames = 0
     _isCapturing.value = true
+    _sessionState.value = CaptureSessionState.ACTIVE
 
     recreateVirtualDisplay()
   }
@@ -319,8 +335,13 @@ class ScreenCaptureService : Service() {
     }
   }
 
-  private fun stopCaptureSession(removeForeground: Boolean) {
+  private fun stopCaptureSession(
+    removeForeground: Boolean,
+    finalState: CaptureSessionState = CaptureSessionState.STOPPED,
+    joinThread: Boolean = false,
+  ) {
     _isCapturing.value = false
+    _sessionState.value = finalState
     captureHandler?.removeCallbacksAndMessages(null)
     virtualDisplay?.release()
     virtualDisplay = null
@@ -329,7 +350,11 @@ class ScreenCaptureService : Service() {
     mediaProjection?.unregisterCallback(projectionCallback)
     mediaProjection?.stop()
     mediaProjection = null
-    captureThread?.quitSafely()
+    val thread = captureThread
+    thread?.quitSafely()
+    if (joinThread && thread != null && Thread.currentThread() !== thread) {
+      runCatching { thread.join(400L) }
+    }
     captureThread = null
     captureHandler = null
     if (removeForeground) {

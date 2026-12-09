@@ -459,6 +459,9 @@ class TableDetectionModule {
       val topLeft = sortedBySum.first()
       val bottomRight = sortedBySum.last()
       val remaining = points.filter { it !== topLeft && it !== bottomRight }
+      if (remaining.size != 2) {
+        return TableCalibration.defaultNormalizedCorners()
+      }
       val sortedByDiff = remaining.sortedBy { it.y - it.x }
       val topRight = sortedByDiff.first()
       val bottomLeft = sortedByDiff.last()
